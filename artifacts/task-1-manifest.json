@@ -1,0 +1,10 @@
+{
+  "task_id": 1,
+  "attempt": 2,
+  "files": [
+    "solution.py"
+  ],
+  "sha256": "0x51ea2f0d354b331ded8ef8c418519371182e51264a41e6d44a7c0ef08a84cf37",
+  "generator": "doubao-seed-2.1-pro (self-repair round)",
+  "version": 2
+}
