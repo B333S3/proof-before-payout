@@ -13,6 +13,7 @@ import 'dotenv/config';
 import { ethers } from 'ethers';
 import { env, readTopicMessages, submitEvent, RELAY } from '../lib/hcs.js';
 import { RULESET_HASH } from '../lib/ruleset.js';
+import { createMainnetProvider, resolveConfiguredIdentities } from '../lib/ens.js';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,6 +33,24 @@ async function main() {
   // Worker/verifier EVM addresses are stored in .env as WORKER_EVM / VERIFIER_EVM.
   const workerEvm = env('WORKER_EVM');
   const verifierEvm = env('VERIFIER_EVM');
+
+  // ENS identity step (off-chain, mainnet, read-only): if PAYER_ENS /
+  // WORKER_ENS are configured, resolve them BEFORE any money moves and
+  // bind the attestations into the TASK_CREATED audit event below. A
+  // configured name that fails to resolve aborts task creation — the
+  // identity check fails closed. Unconfigured names are skipped (the
+  // demo accounts have no ENS names; none are invented for them).
+  let identities = [];
+  if (process.env.PAYER_ENS || process.env.WORKER_ENS) {
+    const { provider, rpcUrl } = await createMainnetProvider({
+      rpcUrls: process.env.ENS_RPC_URL ? [process.env.ENS_RPC_URL] : undefined,
+    });
+    identities = await resolveConfiguredIdentities(process.env, { provider });
+    for (const idn of identities) {
+      console.log(`[coordinator] ENS identity: ${idn.role} ${idn.ens.name} -> ${idn.ens.address} (reverse matches: ${idn.ens.reverseMatches}, via ${rpcUrl})`);
+    }
+  }
+
   const deadline = Math.floor(Date.now() / 1000) + 3600;
   const verificationDeadline = deadline + 3600; // verifier gets its own hour
   const retryWindow = 600; // worker gets 10 minutes to self-repair once
@@ -52,6 +71,8 @@ async function main() {
     artifact_hash: null,
     amount_hbar: '10',
     fail_mode: FAIL_MODE,
+    // ENS identity attestations resolved above (empty when unconfigured).
+    identity: identities.length ? identities : undefined,
   });
 
   // Wait for the on-chain terminal state (VERIFIED -> settle; EXPIRED -> refund).

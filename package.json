@@ -9,7 +9,9 @@
     "coordinator": "node agents/coordinator.js",
     "worker": "node agents/worker.js",
     "verifier": "node agents/verifier.js",
-    "verify:local": "node agents/run-tests.js"
+    "verify:local": "node agents/run-tests.js",
+    "ens:demo": "node scripts/ens-demo.js",
+    "test:ens": "node --test lib/ens.test.js"
   },
   "dependencies": {
     "@hiero-ledger/sdk": "^2.90.1",
