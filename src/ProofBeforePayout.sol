@@ -14,8 +14,15 @@ pragma solidity ^0.8.20;
 ///      - verify() additionally binds attemptNumber (stale verdicts rejected)
 ///        and the result hash covers a canonical JSON that binds taskId,
 ///        attemptNumber, artifactHash and rulesetHash (see lib/ruleset.js).
-///      - Push-first settlement kept (Pull-fallback deferred to a separate
-///        branch); on-chain test execution explicitly NOT done.
+///      - Push-first settlement kept; on-chain test execution explicitly
+///        NOT done (only the fib sample anchor above).
+/// @dev v3.2 changes (P2 branch, 2026-12-04): Pull-fallback for payouts.
+///      If a payee's receive hook reverts, settlement no longer reverts with
+///      it: the verdict stays final, the amount is parked in
+///      pendingWithdrawals and the payee pulls it later via withdraw().
+///      Without this, a single reverting receiver would lock the escrow
+///      forever (doubao round-1 finding). The deployed v3.1 contract is
+///      unchanged; this branch is the hardened successor.
 ///      Roles are fixed at task creation: customer / worker / verifier are
 ///      three distinct addresses. No slashing, no arbitration, no negotiation.
 contract ProofBeforePayout {
@@ -55,6 +62,12 @@ contract ProofBeforePayout {
     mapping(uint256 => Task) public tasks;
     mapping(uint256 => RetryInfo) public retries;
 
+    /// @notice Payouts parked by the Pull-fallback: settlement pushed, the
+    ///         payee's receive hook reverted, so the amount waits here until
+    ///         the payee pulls it with withdraw(). Funds stay in this
+    ///         contract meanwhile (balance >= sum of parked amounts).
+    mapping(address => uint256) public pendingWithdrawals;
+
     bool private _locked;
 
     event TaskCreated(
@@ -78,6 +91,8 @@ contract ProofBeforePayout {
     );
     event SettlementCompleted(uint256 indexed taskId, Status outcome);
     event TaskExpired(uint256 indexed taskId);
+    event PayoutParked(uint256 indexed taskId, address indexed payee, uint256 amount);
+    event Withdrawn(address indexed payee, uint256 amount);
 
     error OnlyCustomer();
     error OnlyWorker();
@@ -96,6 +111,8 @@ contract ProofBeforePayout {
     error SampleMismatch();
     error TaskNotFound();
     error Reentrant();
+    error NothingToWithdraw();
+    error WithdrawFailed();
 
     modifier taskExists(uint256 taskId) {
         if (taskId >= nextTaskId) revert TaskNotFound();
@@ -238,9 +255,22 @@ contract ProofBeforePayout {
         emit VerificationCompleted(taskId, attemptNumber, passed, artifactHash, resultHash);
     }
 
+    /// @dev Push-first payout with Pull-fallback: try to send the amount; if
+    ///      the payee's receive hook reverts, do NOT revert the settlement —
+    ///      park the amount in pendingWithdrawals instead. The settlement
+    ///      decision is final either way; only the delivery of funds defers.
+    function _payOrPark(uint256 taskId, address payable payee, uint256 amount) internal {
+        (bool ok, ) = payee.call{value: amount}("");
+        if (!ok) {
+            pendingWithdrawals[payee] += amount;
+            emit PayoutParked(taskId, payee, amount);
+        }
+    }
+
     /// @notice Settle exactly once: pass -> pay worker, fail -> refund customer.
     ///         Callable by anyone after verification; funds can only go to the
-    ///         two fixed addresses, never to the verifier.
+    ///         two fixed addresses, never to the verifier. A payee that
+    ///         cannot receive right now is parked, never blocking settlement.
     function settle(uint256 taskId) external taskExists(taskId) nonReentrant {
         Task storage t = tasks[taskId];
         if (t.status != Status.VERIFIED) revert WrongStatus(Status.VERIFIED, t.status);
@@ -248,15 +278,25 @@ contract ProofBeforePayout {
         if (t.passed) {
             t.status = Status.RELEASED;
             t.amount = 0;
-            (bool ok, ) = t.worker.call{value: amount}("");
-            require(ok, "release failed");
+            _payOrPark(taskId, t.worker, amount);
         } else {
             t.status = Status.REFUNDED;
             t.amount = 0;
-            (bool ok, ) = t.customer.call{value: amount}("");
-            require(ok, "refund failed");
+            _payOrPark(taskId, t.customer, amount);
         }
         emit SettlementCompleted(taskId, t.status);
+    }
+
+    /// @notice Pull a parked payout (Pull-fallback). Checks-effects-
+    ///         interactions: the balance is zeroed before sending, and a
+    ///         failed send reverts, which restores the parked balance.
+    function withdraw() external nonReentrant {
+        uint256 amount = pendingWithdrawals[msg.sender];
+        if (amount == 0) revert NothingToWithdraw();
+        pendingWithdrawals[msg.sender] = 0;
+        (bool ok, ) = payable(msg.sender).call{value: amount}("");
+        if (!ok) revert WithdrawFailed();
+        emit Withdrawn(msg.sender, amount);
     }
 
     /// @notice After the delivery deadline with no delivery, after the
@@ -294,8 +334,7 @@ contract ProofBeforePayout {
         uint256 amount = t.amount;
         t.status = Status.REFUNDED;
         t.amount = 0;
-        (bool ok, ) = t.customer.call{value: amount}("");
-        require(ok, "refund failed");
+        _payOrPark(taskId, t.customer, amount);
         emit SettlementCompleted(taskId, Status.REFUNDED);
     }
 
