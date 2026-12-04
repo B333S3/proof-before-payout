@@ -1,0 +1,19 @@
+{
+  "name": "proof-before-payout",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Proof Before Payout — Agent Escrow on Hedera (ETHGlobal Agentic Markets)",
+  "type": "module",
+  "scripts": {
+    "hcs:topic": "node scripts/hcs-topic.js",
+    "coordinator": "node agents/coordinator.js",
+    "worker": "node agents/worker.js",
+    "verifier": "node agents/verifier.js",
+    "verify:local": "node agents/run-tests.js"
+  },
+  "dependencies": {
+    "@hiero-ledger/sdk": "^2.90.1",
+    "dotenv": "^16.4.5",
+    "ethers": "^6.17.0"
+  }
+}
